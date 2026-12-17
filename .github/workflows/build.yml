@@ -1,0 +1,53 @@
+name: Build do APK
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Prepare model and native library
+        run: |
+          if [ -f DoAssistant.zip ]; then unzip -q DoAssistant.zip; fi
+          mkdir -p DoAssistant/app/src/main/assets/model DoAssistant/app/libs
+          R=https://github.com/k2-fsa/sherpa-onnx/releases/download
+          M=sherpa-onnx-streaming-zipformer-bn-vosk-2026-02-09
+          curl -fL "$R/asr-models/$M.tar.bz2" | tar xj
+          cp "$M"/{encoder.onnx,decoder.onnx,joiner.onnx,tokens.txt} DoAssistant/app/src/main/assets/model/
+          curl -fL "$R/v2.0.4/sherpa-onnx-2.0.4.aar" -o DoAssistant/app/libs/sherpa-onnx-2.0.4.aar
+      - name: Run unit tests
+        run: gradle -p DoAssistant test
+      - name: Build APK
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            export SIGNING_KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
+            gradle -p DoAssistant assembleRelease
+            cp DoAssistant/app/build/outputs/apk/release/app-release.apk do-assistant.apk
+          else
+            gradle -p DoAssistant assembleDebug
+            cp DoAssistant/app/build/outputs/apk/debug/app-debug.apk do-assistant.apk
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: do-assistant-APK
+          path: do-assistant.apk
+      - name: Release APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: do-v1.0.${{ github.run_number }}
+          name: do v1.0.${{ github.run_number }}
+          files: do-assistant.apk
